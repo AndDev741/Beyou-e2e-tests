@@ -2244,3 +2244,88 @@ export async function setSecondBrainSource(
 ): Promise<APIResponse> {
   return ctx.put(joinUrl(`second-brain/sources/${source}`), { headers: bearer(accessToken), data: { enabled } });
 }
+
+// ------------------------------------------------------------------------------- book reader
+
+export interface BookSourceRow {
+  id: string;
+  pageId: string;
+  kind: string;
+  title: string;
+  status: "PENDING" | "READING" | "READY" | "FAILED";
+  errorKey: string | null;
+  pageCount: number | null;
+  hasFile: boolean;
+  fileSize: number | null;
+  fileSha256: string | null;
+  readingPage: number | null;
+}
+
+export interface BookHighlightRow {
+  id: string;
+  sourceId: string;
+  pageNumber: number;
+  rects: { x: number; y: number; w: number; h: number }[];
+  quote: string;
+  color: string;
+  note: string | null;
+}
+
+/** Uploads a PDF to a page's sources. The server keeps the file, so it opens in the reader. */
+export async function uploadBookPdf(
+  ctx: APIRequestContext,
+  accessToken: string,
+  pageId: string,
+  pdf: Buffer,
+  name = "book.pdf",
+): Promise<BookSourceRow> {
+  return okJson(await ctx.post(joinUrl(`notebook/pages/${pageId}/sources/pdf`), {
+    headers: bearer(accessToken),
+    multipart: { file: { name, mimeType: "application/pdf", buffer: pdf } },
+  }), "uploadBookPdf");
+}
+
+export async function fetchSources(ctx: APIRequestContext, accessToken: string, pageId: string): Promise<BookSourceRow[]> {
+  return okJson(await ctx.get(joinUrl(`notebook/pages/${pageId}/sources`), { headers: bearer(accessToken) }), "fetchSources");
+}
+
+/** Polls until the server has read the source (its text is in chunks the AI can quote). */
+export async function waitForSourceReady(
+  ctx: APIRequestContext,
+  accessToken: string,
+  pageId: string,
+  sourceId: string,
+): Promise<BookSourceRow> {
+  for (let i = 0; i < 60; i++) {
+    const source = (await fetchSources(ctx, accessToken, pageId)).find((s) => s.id === sourceId);
+    if (source?.status === "READY") return source;
+    if (source?.status === "FAILED") throw new Error(`source ${sourceId} failed: ${source.errorKey}`);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  throw new Error(`source ${sourceId} never became READY`);
+}
+
+/** The raw response: the signed link, or the refusal for a source that is not the caller's. */
+export async function fetchBookFileUrl(ctx: APIRequestContext, accessToken: string, sourceId: string): Promise<APIResponse> {
+  return ctx.get(joinUrl(`notebook/sources/${sourceId}/file-url`), { headers: bearer(accessToken) });
+}
+
+/** The API origin, for resolving the API-relative signed link (`/api/v1/notebook/book-files/...`). */
+export function apiOrigin(): string {
+  return apiUrl().replace(/\/api\/v1\/?$/, "");
+}
+
+export async function fetchHighlights(ctx: APIRequestContext, accessToken: string, sourceId: string): Promise<BookHighlightRow[]> {
+  return okJson(await ctx.get(joinUrl(`notebook/sources/${sourceId}/highlights`), { headers: bearer(accessToken) }),
+    "fetchHighlights");
+}
+
+/** The raw response, for specs that assert a refusal. */
+export async function createHighlightRaw(
+  ctx: APIRequestContext,
+  accessToken: string,
+  sourceId: string,
+  data: Record<string, unknown>,
+): Promise<APIResponse> {
+  return ctx.post(joinUrl(`notebook/sources/${sourceId}/highlights`), { headers: bearer(accessToken), data });
+}
