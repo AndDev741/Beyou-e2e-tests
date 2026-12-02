@@ -44,7 +44,24 @@ test.describe("second brain API", () => {
     // The contract snapshot in the frontend was edited by hand for these routes. This is the
     // assertion that reads the fields off the real endpoint.
     expect(Object.keys(page).sort()).toEqual(
-      ["aiAvailable", "areas", "facts", "goalsAhead", "insight", "memory", "oldNote", "questions", "routine", "sources"].sort(),
+      [
+        "aiAvailable",
+        "areas",
+        "drift",
+        "emailAlerts",
+        "facts",
+        "goalsAhead",
+        "insight",
+        "memory",
+        "oldNote",
+        "patterns",
+        "questions",
+        "review",
+        "reviewDue",
+        "routine",
+        "sources",
+        "weeks",
+      ].sort(),
     );
     expect(page.insight).toEqual({ text: null, verdict: null, generatedAt: null, stale: true });
     expect(page.facts).toEqual([]);
@@ -53,6 +70,28 @@ test.describe("second brain API", () => {
     expect(page.memory).toEqual([]);
     expect(page.oldNote).toEqual([]);
     expect(typeof page.aiAvailable).toBe("boolean");
+    // Looking back (second-brain-coaching.spec.ts). No week has closed for this account, so
+    // there is no review and none is due, nothing to find in eight weeks, and nothing drifting.
+    expect(page.review).toBeNull();
+    expect(page.reviewDue).toBe(false);
+    expect(page.patterns).toEqual([]);
+    expect(page.drift).toEqual([]);
+    // The eight closed weeks behind the patterns, there even for an account made today:
+    // Mondays, oldest first. A week with nothing asked has a null percent, because a zero
+    // would read as a bad week.
+    expect(page.weeks).toHaveLength(8);
+    for (const [index, week] of page.weeks.entries()) {
+      expect(Object.keys(week).sort()).toEqual(["percent", "weekStart"]);
+      expect(week.percent).toBeNull();
+      const monday = new Date(`${week.weekStart}T00:00:00Z`);
+      expect(monday.getUTCDay()).toBe(1);
+      if (index > 0) {
+        const before = new Date(`${page.weeks[index - 1].weekStart}T00:00:00Z`);
+        expect(monday.getTime() - before.getTime()).toBe(7 * 24 * 60 * 60 * 1000);
+      }
+    }
+    // The mails are opt-in: a new account gets none until its owner turns them on.
+    expect(page.emailAlerts).toBe(false);
     // What a person has not chosen yet: their own activity is read, their writing is not.
     expect(page.sources).toEqual([
       { source: "ROUTINES", enabled: true },
@@ -144,6 +183,9 @@ test.describe("second brain API", () => {
     const off = await fetchSecondBrain(api.ctx, api.accessToken);
     expect(off.routine).toBeNull();
     expect(off.areas).toEqual([]);
+    // The eight-week line and the patterns are read from the same snapshots, so they go too.
+    expect(off.weeks).toEqual([]);
+    expect(off.patterns).toEqual([]);
 
     // There is no diary switch: the diary is never a source.
     const diary = await setSecondBrainSource(api.ctx, api.accessToken, "JOURNAL", true);
@@ -245,9 +287,15 @@ test.describe("second brain page on a phone", () => {
     const top = async (testId: string) => (await authedPage.getByTestId(testId).boundingBox())!.y;
     const overview = await top("second-brain-overview");
     const questions = await top("second-brain-questions");
+    // A new account has no review yet, so the weekly review shows its empty state.
+    const review = await top("second-brain-review-empty");
+    const patterns = await top("second-brain-patterns-empty");
     const goals = await top("second-brain-goals");
-    // The block that needs the person must not sit fifth, under three blocks of reading.
+    // The block that needs the person must not sit under screens of reading. The weekly review
+    // and the patterns came later and are long, so they go below it too.
     expect(overview).toBeLessThan(questions);
-    expect(questions).toBeLessThan(goals);
+    expect(questions).toBeLessThan(review);
+    expect(review).toBeLessThan(patterns);
+    expect(patterns).toBeLessThan(goals);
   });
 });

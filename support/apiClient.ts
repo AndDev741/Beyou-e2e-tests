@@ -1415,6 +1415,11 @@ export interface DailyBriefingRow {
   };
   narrative: BriefingNarrativeRow;
   seenAt: string | null;
+  /**
+   * What Second Brain wants said in the dialog: an unseen weekly review and the drift list.
+   * Null for an account that never opened Second Brain, and for one with nothing to show.
+   */
+  secondBrain: { reviewWeekStart: string | null; drift: SecondBrainDriftItemRow[] } | null;
 }
 
 export async function fetchDailyBriefing(
@@ -1961,6 +1966,8 @@ export interface NotificationPreferencesRow {
   reminderEmail: boolean;
   reminderWeb: boolean;
   reminderDefaultTime: string;
+  /** The Second Brain mails (the week's closing, a question on drift). Off until asked for. */
+  secondBrainEmail: boolean;
 }
 
 export async function fetchNotificationPreferences(
@@ -2088,7 +2095,8 @@ export async function convertQuickNoteToTask(
 }
 
 // ---------------------------------------------------------------------------
-// Second Brain: the page's one read, the profile, the questions and the source switches.
+// Second Brain: the page's one read, the profile, the questions, the source switches, and
+// step 3's weekly reviews, patterns and drift.
 // ---------------------------------------------------------------------------
 
 export type SecondBrainFactRow = {
@@ -2100,8 +2108,9 @@ export type SecondBrainFactRow = {
 
 export type SecondBrainQuestionRow = {
   id: string;
-  kind: "PROFILE_OBJECTIVES" | "PROFILE_LIKES" | "PROFILE_ABOUT" | "CHECK_IN" | "FOLLOW_UP" | "NEW_THING";
+  kind: "PROFILE_OBJECTIVES" | "PROFILE_LIKES" | "PROFILE_ABOUT" | "CHECK_IN" | "FOLLOW_UP" | "NEW_THING" | "DRIFT";
   text: string;
+  /** WAITING exists on the server only: a question held back at the cap never reaches the wire. */
   status: "OPEN" | "ANSWERED" | "SKIPPED";
   answer: string | null;
 };
@@ -2117,6 +2126,95 @@ export type SecondBrainPage = {
   aiAvailable: boolean;
   memory: SecondBrainMemoryGroupRow[];
   oldNote: string[];
+  /** The newest stored weekly review, whichever week it closes. Null until one is written. */
+  review: SecondBrainWeeklyReviewRow | null;
+  /** Whether the page should ask for the last closed week's review to be written. */
+  reviewDue: boolean;
+  /** The eight closed weeks behind the patterns, oldest first. Empty when ROUTINES is off. */
+  weeks: SecondBrainWeekPointRow[];
+  patterns: SecondBrainPatternRow[];
+  drift: SecondBrainDriftItemRow[];
+  /** The email switch as the page reads it, the same value as `secondBrainEmail`. */
+  emailAlerts: boolean;
+};
+
+/** One closed week on the eight-week line. `percent` is null for a week with nothing asked. */
+export type SecondBrainWeekPointRow = { weekStart: string; percent: number | null };
+
+/** One routine item inside a review, counted over that week. */
+export type SecondBrainReviewItemRow = { name: string; asked: number; checked: number; skipped: number };
+
+/** One week's closing (step 3), as `GET /second-brain` and the review routes answer it. */
+export type SecondBrainWeeklyReviewRow = {
+  id: string;
+  /** A Monday. */
+  weekStart: string;
+  /** Its Sunday. */
+  weekEnd: string;
+  routine: {
+    asked: number;
+    checked: number;
+    skipped: number;
+    percent: number | null;
+    previousPercent: number | null;
+    /** Exactly seven, Monday first. */
+    days: { date: string; asked: number; checked: number; skipped: number }[];
+    slipping: SecondBrainReviewItemRow[];
+    steady: SecondBrainReviewItemRow[];
+    recovered: string[];
+    newlySlipping: string[];
+  } | null;
+  goals: {
+    completed: { name: string }[];
+    moved: { name: string; unit: string; from: number; to: number; target: number }[];
+    behind: { name: string; daysRemaining: number }[];
+  } | null;
+  areas: { categoryId: string; name: string; iconId: string | null; percent: number; previousPercent: number | null }[];
+  mood: { average: number; previousAverage: number | null; daysLogged: number } | null;
+  /** The model's paragraph. Null with no model, which is how this suite runs. */
+  text: string | null;
+  /** What the person wants from the week after this one. */
+  intention: string | null;
+  previousIntention: string | null;
+  seenAt: string | null;
+  createdAt: string;
+};
+
+/** Something eight closed weeks show that one week cannot. Computed on read, never stored. */
+export type SecondBrainPatternRow = {
+  kind:
+    | "WEEKDAY_MISS"
+    | "FALLING"
+    | "RISING"
+    | "OFTEN_SKIPPED"
+    | "LONG_STEADY"
+    | "AREA_FALLING"
+    | "AREA_RISING"
+    | "MOOD_LINK";
+  subjectType: "HABIT" | "TASK" | "CATEGORY" | null;
+  subjectId: string | null;
+  name: string | null;
+  /** WEEKDAY_MISS only: ISO day of week, 1 Monday to 7 Sunday. */
+  weekday: number | null;
+  asked: number | null;
+  missed: number | null;
+  skipped: number | null;
+  fromPercent: number | null;
+  toPercent: number | null;
+  /** LONG_STEADY only: closed weeks in a row with every time done. */
+  weeks: number | null;
+};
+
+/** Something the person is moving away from. Computed on read, never stored. */
+export type SecondBrainDriftItemRow = {
+  kind: "GONE_QUIET" | "HABIT_SLIPPING" | "GOAL_BEHIND";
+  subjectType: "HABIT" | "GOAL" | null;
+  subjectId: string | null;
+  name: string | null;
+  asked: number | null;
+  checked: number | null;
+  daysRemaining: number | null;
+  days: number | null;
 };
 
 /** One note Beyou keeps about a thing (step 2, readable memory). */
@@ -2243,6 +2341,71 @@ export async function setSecondBrainSource(
   enabled: boolean,
 ): Promise<APIResponse> {
   return ctx.put(joinUrl(`second-brain/sources/${source}`), { headers: bearer(accessToken), data: { enabled } });
+}
+
+/** Closes a question without an answer. The raw response, for specs that assert a refusal. */
+export async function skipSecondBrainQuestion(
+  ctx: APIRequestContext,
+  accessToken: string,
+  questionId: string,
+): Promise<APIResponse> {
+  return ctx.post(joinUrl(`second-brain/questions/${questionId}/skip`), { headers: bearer(accessToken) });
+}
+
+/**
+ * Asks for the last closed week's review. The raw response, because the status is the answer:
+ * 200 with the review, or 204 when that week has nothing to say.
+ */
+export async function writeSecondBrainReview(ctx: APIRequestContext, accessToken: string): Promise<APIResponse> {
+  return ctx.post(joinUrl("second-brain/reviews/write"), { headers: bearer(accessToken) });
+}
+
+/** The raw response, for specs that assert what a `limit` outside 1 to 52 answers. */
+export async function fetchSecondBrainReviewsResponse(
+  ctx: APIRequestContext,
+  accessToken: string,
+  limit?: number,
+): Promise<APIResponse> {
+  return ctx.get(joinUrl("second-brain/reviews"), {
+    headers: bearer(accessToken),
+    params: limit === undefined ? undefined : { limit },
+  });
+}
+
+/** The stored reviews, newest first. `limit` is 1 to 52 and the server's default is 12. */
+export async function fetchSecondBrainReviews(
+  ctx: APIRequestContext,
+  accessToken: string,
+  limit?: number,
+): Promise<SecondBrainWeeklyReviewRow[]> {
+  return okJson(await fetchSecondBrainReviewsResponse(ctx, accessToken, limit), "fetchSecondBrainReviews");
+}
+
+/** Says the person saw the review on the page. The raw response: 204, or 404 for one not theirs. */
+export async function markSecondBrainReviewSeen(
+  ctx: APIRequestContext,
+  accessToken: string,
+  reviewId: string,
+): Promise<APIResponse> {
+  return ctx.post(joinUrl(`second-brain/reviews/${reviewId}/seen`), { headers: bearer(accessToken) });
+}
+
+/** Sets what the person wants from the week ahead. Blank clears it. The raw response. */
+export async function putSecondBrainReviewIntention(
+  ctx: APIRequestContext,
+  accessToken: string,
+  reviewId: string,
+  text: string,
+): Promise<APIResponse> {
+  return ctx.put(joinUrl(`second-brain/reviews/${reviewId}/intention`), {
+    headers: bearer(accessToken),
+    data: { text },
+  });
+}
+
+/** "Turn the AI off on this page": deletes the account's overview. The raw response. */
+export async function deleteSecondBrainInsight(ctx: APIRequestContext, accessToken: string): Promise<APIResponse> {
+  return ctx.delete(joinUrl("second-brain/insight"), { headers: bearer(accessToken) });
 }
 
 // ------------------------------------------------------------------------------- book reader
