@@ -62,6 +62,8 @@ const BRIEFING_SEEN_STUB = {
   },
   narrative: { status: "UNAVAILABLE", todayLines: [], yesterdayLines: [] },
   seenAt: "1970-01-01T00:00:00Z",
+  // What the real endpoint answers for an account with nothing from Second Brain to show.
+  secondBrain: null,
 };
 
 export interface AuthFixtures {
