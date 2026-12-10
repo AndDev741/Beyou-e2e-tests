@@ -26,8 +26,8 @@ test.describe("Assistant panel and lazy pages", () => {
   }) => {
     await authedPage.goto("/dashboard");
 
-    // Two buttons carry this name: the phone bar's centre button is `display: none` on a
-    // desktop viewport, so the role query resolves to the floating bubble alone.
+    // Only the floating bubble carries this name. The phone bar's centre used to share it; it
+    // is a link to /assistant now, named "Assistant".
     const bubble = authedPage.getByRole("button", { name: "Open assistant" });
     const panel = authedPage.getByRole("dialog", { name: "AI Assistant" });
     const sidebarHabits = authedPage.getByRole("link", { name: "Habits" });
