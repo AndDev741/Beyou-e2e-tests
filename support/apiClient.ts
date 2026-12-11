@@ -2507,6 +2507,16 @@ export type GoogleSource = "GOOGLE_CALENDAR" | "GMAIL";
 /** The address the fake Google says every connected account is. */
 export const FAKE_GOOGLE_ACCOUNT = "person@example.com";
 
+/** beFree, a finance ledger. In prod only an administrator's account is shown it. */
+export interface BefreeState {
+  connected: boolean;
+  needsReconnect: boolean;
+  level: ConnectionLevel;
+  /** What was allowed on beFree's own screen: reading, or reading and changing. */
+  granted: ConnectionLevel[];
+  connectedAt: string | null;
+}
+
 export interface ConnectionsState {
   available: boolean;
   google: {
@@ -2515,9 +2525,11 @@ export interface ConnectionsState {
     needsReconnect: boolean;
     sources: { source: GoogleSource; level: ConnectionLevel; granted: ConnectionLevel[] }[];
   };
+  /** Absent or null for an account the server does not show beFree to. */
+  befree?: BefreeState | null;
 }
 
-export type ApprovalKind = "GOOGLE_CALENDAR_EVENT" | "GMAIL_SEND" | "CALENDAR_TASK";
+export type ApprovalKind = "GOOGLE_CALENDAR_EVENT" | "GMAIL_SEND" | "CALENDAR_TASK" | "BEFREE_ACTION";
 export type ApprovalStatus = "PENDING" | "DONE" | "REJECTED" | "EXPIRED" | "FAILED";
 
 export interface ApprovalRow {
@@ -2636,5 +2648,89 @@ export async function fetchGoogleOutbox(ctx: APIRequestContext, accessToken: str
   return okJson(
     await ctx.get(joinUrl("e2e/assistant/google-outbox"), { headers: bearer(accessToken) }),
     "fetchGoogleOutbox",
+  );
+}
+
+// ---------------------------------------------------------------------------
+// beFree for the assistant: a finance ledger behind its own sign-in.
+//
+// The e2e backend runs with `connections.befree.fake=true` and `admins-only=false`: beFree is
+// an in-memory stand-in whose consent address comes straight back with a code, every account
+// is shown it (in prod only an administrator is, and nothing here may grant that role), and
+// the stand-in keeps each change it was asked to make so a spec can read it back
+// (`fetchBefreeLedger`).
+// ---------------------------------------------------------------------------
+
+/** The first half of a beFree connection. Asking for ACT is ticking "also change" on beFree's screen. */
+export async function startBefreeConnection(
+  ctx: APIRequestContext,
+  accessToken: string,
+  level: "READ" | "ACT",
+): Promise<{ code: string; state: string }> {
+  const { authUrl } = await okJson<{ authUrl: string }>(
+    await ctx.post(joinUrl("connections/befree/start"), { headers: bearer(accessToken), data: { level } }),
+    "startBefreeConnection",
+  );
+  // The fake beFree answers with a path straight back into the app: /?code=…&state=bfconn.w.…
+  const params = new URL(authUrl, "http://app.invalid").searchParams;
+  const code = params.get("code");
+  const state = params.get("state");
+  if (!code || !state) {
+    throw new Error(`startBefreeConnection: no code and state in ${authUrl}. Is the fake beFree on?`);
+  }
+  return { code, state };
+}
+
+/** The second half. The raw response, for specs that assert a refusal. */
+export async function completeBefreeConnection(
+  ctx: APIRequestContext,
+  accessToken: string,
+  answer: { code: string; state: string },
+): Promise<APIResponse> {
+  return ctx.post(joinUrl("connections/befree/complete"), { headers: bearer(accessToken), data: answer });
+}
+
+/** Connects the fake beFree at the given level, without a browser. */
+export async function connectFakeBefree(
+  ctx: APIRequestContext,
+  accessToken: string,
+  level: "READ" | "ACT",
+): Promise<ConnectionsState> {
+  const answer = await startBefreeConnection(ctx, accessToken, level);
+  return okJson(await completeBefreeConnection(ctx, accessToken, answer), "connectFakeBefree");
+}
+
+/** The raw response: a level past what was allowed at beFree is refused with 409. */
+export async function setBefreeLevel(
+  ctx: APIRequestContext,
+  accessToken: string,
+  level: ConnectionLevel,
+): Promise<APIResponse> {
+  return ctx.put(joinUrl("connections/befree/level"), { headers: bearer(accessToken), data: { level } });
+}
+
+/**
+ * Queues one change to the ledger for the caller: "Record lunch <tag>: 12.50 EUR", which runs
+ * the stand-in's `add_transaction` with the description "Lunch <tag>". The raw response,
+ * because the route refuses an account whose beFree is not at "read and act".
+ */
+export async function queueBefreeSampleApproval(
+  ctx: APIRequestContext,
+  accessToken: string,
+  tag: string,
+): Promise<APIResponse> {
+  return ctx.post(joinUrl("e2e/assistant/befree-sample-approval"), { headers: bearer(accessToken), data: { tag } });
+}
+
+export interface BefreeLedgerChange {
+  tool: string;
+  arguments: Record<string, unknown>;
+}
+
+/** Every change the fake beFree took since the backend started, whoever asked. */
+export async function fetchBefreeLedger(ctx: APIRequestContext, accessToken: string): Promise<BefreeLedgerChange[]> {
+  return okJson(
+    await ctx.get(joinUrl("e2e/assistant/befree-ledger"), { headers: bearer(accessToken) }),
+    "fetchBefreeLedger",
   );
 }
