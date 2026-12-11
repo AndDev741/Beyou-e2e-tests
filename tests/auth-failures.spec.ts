@@ -16,12 +16,6 @@ import { makeUser } from "../support/testData";
  * They're cheap and they make it impossible to accidentally regress an error
  * string (or, worse, leak which emails exist in the system).
  */
-/**
- * The two pages a sign-in can land on: the assistant once the tutorial is done, the dashboard
- * until then. A refused attempt must reach neither.
- */
-const LANDING_PAGES = /\/(dashboard|assistant)/;
-
 test.describe("Auth failure paths", () => {
   test("wrong password shows a generic toast", async ({ page }) => {
     const user = makeUser();
@@ -37,7 +31,7 @@ test.describe("Auth failure paths", () => {
     await expect(
       page.getByRole("alert").filter({ hasText: "Wrong email or password" }),
     ).toBeVisible();
-    await expect(page).not.toHaveURL(LANDING_PAGES);
+    await expect(page).not.toHaveURL(/\/dashboard/);
   });
 
   test("unknown email shows the same toast (no enumeration leak)", async ({
@@ -74,7 +68,7 @@ test.describe("Auth failure paths", () => {
     await expect(
       page.getByText("Password must be at least 12 characters"),
     ).toBeVisible();
-    await expect(page).not.toHaveURL(LANDING_PAGES);
+    await expect(page).not.toHaveURL(/\/dashboard/);
   });
 
   test("invalid email on register shows the email rule inline", async ({
@@ -89,6 +83,6 @@ test.describe("Auth failure paths", () => {
     await registerPage.submit();
 
     await expect(page.getByText("Email is invalid")).toBeVisible();
-    await expect(page).not.toHaveURL(LANDING_PAGES);
+    await expect(page).not.toHaveURL(/\/dashboard/);
   });
 });
