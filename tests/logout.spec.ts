@@ -1,6 +1,7 @@
 import { test, expect } from "../fixtures/auth";
 import { LoginPage } from "../pages/LoginPage";
 import { DashboardPage } from "../pages/DashboardPage";
+import { AssistantPage } from "../pages/AssistantPage";
 
 /**
  * Logout round-trip.
@@ -10,7 +11,9 @@ import { DashboardPage } from "../pages/DashboardPage";
  *   2. Frontend purges redux-persist so PII isn't left in localStorage.
  *   3. Guard redirects an unauthed `/dashboard` visit back to `/`.
  *
- * After all that, the same credentials still log the user back in cleanly.
+ * After all that, the same credentials still log the user back in cleanly. This account has
+ * finished the tutorial (the `authedPage` fixture marks it), so signing in lands on the
+ * assistant, and the dashboard is reached from there.
  */
 test.describe("Logout", () => {
   test("logout clears the session and the user can log back in", async ({
@@ -19,6 +22,7 @@ test.describe("Logout", () => {
   }) => {
     const loginPage = new LoginPage(authedPage);
     const dashboard = new DashboardPage(authedPage);
+    const assistant = new AssistantPage(authedPage);
 
     await test.step("log out from the configuration page", async () => {
       await authedPage.goto("/configuration");
@@ -50,6 +54,15 @@ test.describe("Logout", () => {
         email: testUser.email,
         password: testUser.password,
       });
+      // Where a sign-in lands once the tutorial is done.
+      await assistant.expectVisible();
+    });
+
+    await test.step("and the new session carries the dashboard too", async () => {
+      // Through the sidebar and not `goto`: a full load would get its token from the silent
+      // refresh, and this step is about the session the login just made. The greeting only
+      // shows once the profile and the dashboard's first data load are back.
+      await authedPage.getByRole("link", { name: "Dashboard" }).click();
       await dashboard.expectVisible();
     });
   });

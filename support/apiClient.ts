@@ -2492,3 +2492,149 @@ export async function createHighlightRaw(
 ): Promise<APIResponse> {
   return ctx.post(joinUrl(`notebook/sources/${sourceId}/highlights`), { headers: bearer(accessToken), data });
 }
+
+// ---------------------------------------------------------------------------
+// Outside apps for the assistant: the Google connection and the approval queue.
+//
+// The e2e backend runs with `connections.google.fake=true`: Google is an in-memory stand-in
+// that skips the consent screen, answers with one fixed account, and keeps what it was asked
+// to add or send so a spec can read it back (`fetchGoogleOutbox`).
+// ---------------------------------------------------------------------------
+
+export type ConnectionLevel = "OFF" | "READ" | "ACT";
+export type GoogleSource = "GOOGLE_CALENDAR" | "GMAIL";
+
+/** The address the fake Google says every connected account is. */
+export const FAKE_GOOGLE_ACCOUNT = "person@example.com";
+
+export interface ConnectionsState {
+  available: boolean;
+  google: {
+    connected: boolean;
+    account: string | null;
+    needsReconnect: boolean;
+    sources: { source: GoogleSource; level: ConnectionLevel; granted: ConnectionLevel[] }[];
+  };
+}
+
+export type ApprovalKind = "GOOGLE_CALENDAR_EVENT" | "GMAIL_SEND" | "CALENDAR_TASK";
+export type ApprovalStatus = "PENDING" | "DONE" | "REJECTED" | "EXPIRED" | "FAILED";
+
+export interface ApprovalRow {
+  id: string;
+  kind: ApprovalKind;
+  status: ApprovalStatus;
+  title: string;
+  detail: Record<string, unknown>;
+  reason: string | null;
+  origin: "CHAT" | "PASS";
+  createdAt: string;
+  expiresAt: string | null;
+  decidedAt: string | null;
+  errorKey: string | null;
+  link: string | null;
+}
+
+export interface ApprovalsState {
+  pending: ApprovalRow[];
+  recent: ApprovalRow[];
+}
+
+export interface GoogleOutbox {
+  events: { title: string; date: string; start: string | null; end: string | null }[];
+  mail: { to: string[]; subject: string; body: string }[];
+}
+
+export async function fetchConnections(ctx: APIRequestContext, accessToken: string): Promise<ConnectionsState> {
+  return okJson(await ctx.get(joinUrl("connections"), { headers: bearer(accessToken) }), "fetchConnections");
+}
+
+/** The first half of a connection: the server's ticket and the address it sends the browser to. */
+export async function startGoogleConnection(
+  ctx: APIRequestContext,
+  accessToken: string,
+  levels: { calendar: ConnectionLevel; gmail: ConnectionLevel },
+): Promise<{ code: string; state: string }> {
+  const { authUrl } = await okJson<{ authUrl: string }>(
+    await ctx.post(joinUrl("connections/google/start"), {
+      headers: bearer(accessToken),
+      data: { ...levels, client: "WEB" },
+    }),
+    "startGoogleConnection",
+  );
+  // The fake Google answers with a path straight back into the app: /?code=…&state=…
+  const params = new URL(authUrl, "http://app.invalid").searchParams;
+  const code = params.get("code");
+  const state = params.get("state");
+  if (!code || !state) {
+    throw new Error(`startGoogleConnection: no code and state in ${authUrl}. Is the fake Google on?`);
+  }
+  return { code, state };
+}
+
+/** The second half. The raw response, for specs that assert a refusal. */
+export async function completeGoogleConnection(
+  ctx: APIRequestContext,
+  accessToken: string,
+  answer: { code: string; state: string },
+): Promise<APIResponse> {
+  return ctx.post(joinUrl("connections/google/complete"), { headers: bearer(accessToken), data: answer });
+}
+
+/** Connects the fake Google account at the given levels, without a browser. */
+export async function connectFakeGoogle(
+  ctx: APIRequestContext,
+  accessToken: string,
+  levels: { calendar: ConnectionLevel; gmail: ConnectionLevel },
+): Promise<ConnectionsState> {
+  const answer = await startGoogleConnection(ctx, accessToken, levels);
+  return okJson(await completeGoogleConnection(ctx, accessToken, answer), "connectFakeGoogle");
+}
+
+/** The raw response: raising a level past what Google granted is refused with 409. */
+export async function setGoogleSourceLevel(
+  ctx: APIRequestContext,
+  accessToken: string,
+  source: GoogleSource,
+  level: ConnectionLevel,
+): Promise<APIResponse> {
+  return ctx.put(joinUrl(`connections/google/sources/${source}`), { headers: bearer(accessToken), data: { level } });
+}
+
+export async function fetchApprovals(ctx: APIRequestContext, accessToken: string): Promise<ApprovalsState> {
+  return okJson(await ctx.get(joinUrl("agent/approvals"), { headers: bearer(accessToken) }), "fetchApprovals");
+}
+
+/**
+ * Queues one proposal of each kind for the caller: an event "Dentist <tag>", an email
+ * "Thursday call <tag>" to ana@example.com and a Beyou calendar task "Buy a gift <tag>".
+ * In the running app the assistant queues them during a conversation; this stack has no model.
+ */
+export async function queueSampleApprovals(
+  ctx: APIRequestContext,
+  accessToken: string,
+  tag: string,
+): Promise<ApprovalsState> {
+  return okJson(
+    await ctx.post(joinUrl("e2e/assistant/sample-approvals"), { headers: bearer(accessToken), data: { tag } }),
+    "queueSampleApprovals",
+  );
+}
+
+/** The raw response, for specs that assert who may answer and when. */
+export async function decideApproval(
+  ctx: APIRequestContext,
+  accessToken: string,
+  id: string,
+  decision: "approve" | "reject",
+): Promise<APIResponse> {
+  return ctx.post(joinUrl(`agent/approvals/${id}/${decision}`), { headers: bearer(accessToken) });
+}
+
+/** Every event and email the fake Google took since the backend started, whoever sent it. */
+export async function fetchGoogleOutbox(ctx: APIRequestContext, accessToken: string): Promise<GoogleOutbox> {
+  return okJson(
+    await ctx.get(joinUrl("e2e/assistant/google-outbox"), { headers: bearer(accessToken) }),
+    "fetchGoogleOutbox",
+  );
+}
