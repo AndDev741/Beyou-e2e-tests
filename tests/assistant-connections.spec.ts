@@ -60,8 +60,9 @@ const card = (page: Page, title: string): Locator =>
 
 /**
  * A trip to Google and back. The browser leaves the app, returns to "/", and the app finishes
- * the connection with its own session before it lands on the assistant. Waiting for that one
- * request is what tells "back and connected" from "has not left yet": both are /assistant.
+ * the connection with its own session before it lands on the dashboard with the assistant open
+ * in full screen. Waiting for that one request is what tells "back and connected" from "has not
+ * left yet": both show the assistant.
  */
 async function googleTrip(page: Page, leave: () => Promise<void>) {
   const completed = page.waitForResponse(
@@ -69,9 +70,19 @@ async function googleTrip(page: Page, leave: () => Promise<void>) {
   );
   await leave();
   expect((await completed).ok()).toBe(true);
-  // The marker the return leaves in the address is cleaned up once it has been said.
-  await expect(page).toHaveURL(/\/assistant$/);
-  await expect(page.getByTestId("assistant-page")).toBeVisible();
+  // The return goes through /assistant, an address with no page behind it: the marker it
+  // carried is gone and the assistant's panel is open over the dashboard.
+  await expect(page).toHaveURL(/\/dashboard$/);
+  await expect(assistant(page)).toHaveAttribute("data-fullscreen", "true");
+}
+
+/** The assistant's panel, the one behind the bubble. */
+const assistant = (page: Page): Locator => page.getByTestId("assistant-panel");
+
+/** `/assistant` is the address that opens the assistant in full screen, over the dashboard. */
+async function openAssistant(page: Page) {
+  await page.goto("/assistant");
+  await expect(assistant(page)).toBeVisible();
 }
 
 /**
@@ -84,11 +95,11 @@ async function openConnectedApps(page: Page) {
 }
 
 test.describe("Outside apps for the assistant", () => {
-  test("connecting Google from the assistant page, then asking for more", async ({ authedPage, api }) => {
+  test("connecting Google from the assistant, then asking for more", async ({ authedPage, api }) => {
     const page = authedPage;
-    await page.goto("/assistant");
+    await openAssistant(page);
 
-    // Nothing is connected, so the page offers it.
+    // Nothing is connected, so the assistant offers it.
     await expect(page.getByTestId("assistant-connect")).toBeVisible();
     await googleTrip(page, () => page.getByTestId("assistant-connect-google").click());
     await expect(page.getByTestId("assistant-connect")).toHaveCount(0);
@@ -134,7 +145,7 @@ test.describe("Outside apps for the assistant", () => {
     expect(before.events.some((event) => event.title.includes(word))).toBe(false);
     expect(before.mail.some((mail) => mail.subject.includes(word))).toBe(false);
 
-    await page.goto("/assistant");
+    await openAssistant(page);
     await expect(page.getByTestId("approvals-tray-title")).toHaveAttribute("data-count", "3");
 
     // The event: approved, created, and the card links to it.
@@ -178,7 +189,7 @@ test.describe("Outside apps for the assistant", () => {
     // The person turns sending off after the email was proposed.
     expect((await setGoogleSourceLevel(api.ctx, api.accessToken, "GMAIL", "READ")).ok()).toBe(true);
 
-    await page.goto("/assistant");
+    await openAssistant(page);
     const mail = card(page, `Thursday call ${word}`);
     await mail.getByTestId("approval-approve").click();
 
@@ -209,9 +220,8 @@ test.describe("Outside apps for the assistant", () => {
     expect(JSON.stringify(exported.connectedApps)).toContain(FAKE_GOOGLE_ACCOUNT);
     expect(JSON.stringify(exported)).not.toContain("fake-refresh");
 
-    await page.goto("/assistant");
-    await expect(page.getByTestId("assistant-page")).toBeVisible();
-    // Connected, so the page does not offer to connect.
+    await openAssistant(page);
+    // Connected, so the assistant does not offer to connect.
     await expect(page.getByTestId("assistant-connect")).toHaveCount(0);
 
     await openConnectedApps(page);

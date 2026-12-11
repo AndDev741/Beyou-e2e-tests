@@ -57,9 +57,7 @@ base.describe("A throttled sign-in names the throttle", () => {
     await expect(
       page.getByRole("alert").filter({ hasText: "Wrong email or password" }),
     ).toHaveCount(0);
-    // Neither page a sign-in can land on: the assistant once the tutorial is done, the
-    // dashboard until then.
-    await expect(page).not.toHaveURL(/\/(dashboard|assistant)/);
+    await expect(page).not.toHaveURL(/\/dashboard/);
   });
 
   base("register says too many requests, not email already in use", async ({ page }) => {
