@@ -2527,9 +2527,28 @@ export interface ConnectionsState {
   };
   /** Absent or null for an account the server does not show beFree to. */
   befree?: BefreeState | null;
+  /** Absent or null for an account the server does not show Notion to. */
+  notion?: NotionState | null;
 }
 
-export type ApprovalKind = "GOOGLE_CALENDAR_EVENT" | "GMAIL_SEND" | "CALENDAR_TASK" | "BEFREE_ACTION";
+/** Notion. In prod only an administrator's account is shown it for now. */
+export interface NotionState {
+  connected: boolean;
+  /** The workspace picked on Notion's screen, as Notion names it. */
+  workspace: string | null;
+  needsReconnect: boolean;
+  level: ConnectionLevel;
+  /** Notion's screen has no reading-only choice: connected means READ and ACT. */
+  granted: ConnectionLevel[];
+  connectedAt: string | null;
+}
+
+export type ApprovalKind =
+  | "GOOGLE_CALENDAR_EVENT"
+  | "GMAIL_SEND"
+  | "CALENDAR_TASK"
+  | "BEFREE_ACTION"
+  | "NOTION_ACTION";
 export type ApprovalStatus = "PENDING" | "DONE" | "REJECTED" | "EXPIRED" | "FAILED";
 
 export interface ApprovalRow {
@@ -2732,5 +2751,100 @@ export async function fetchBefreeLedger(ctx: APIRequestContext, accessToken: str
   return okJson(
     await ctx.get(joinUrl("e2e/assistant/befree-ledger"), { headers: bearer(accessToken) }),
     "fetchBefreeLedger",
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Notion for the assistant, through the MCP server Notion hosts.
+//
+// The e2e backend runs with `connections.notion.fake=true` and `admins-only=false`: Notion is
+// an in-memory stand-in whose consent address comes straight back with a code and the issuer
+// it answers as, every account is shown it (in prod only an administrator is, and nothing here
+// may grant that role), and the stand-in keeps each change it was asked to make so a spec can
+// read it back (`fetchNotionChanges`).
+// ---------------------------------------------------------------------------
+
+/** The workspace the stand-in says every account picked, and the issuer it answers as. */
+export const FAKE_NOTION_WORKSPACE = "Fake workspace";
+export const FAKE_NOTION_ISSUER = "https://fake.notion.test";
+
+export interface NotionAnswer {
+  code: string;
+  state: string;
+  /** Who the return says issued the code. The server refuses one that names somebody else. */
+  iss: string | null;
+}
+
+/** The first half of a Notion connection. The level is Beyou's own: Notion's screen has none. */
+export async function startNotionConnection(
+  ctx: APIRequestContext,
+  accessToken: string,
+  level: "READ" | "ACT",
+): Promise<NotionAnswer> {
+  const { authUrl } = await okJson<{ authUrl: string }>(
+    await ctx.post(joinUrl("connections/notion/start"), { headers: bearer(accessToken), data: { level } }),
+    "startNotionConnection",
+  );
+  // The fake Notion answers with a path straight back into the app: /?code=…&state=ntconn.w.…&iss=…
+  const params = new URL(authUrl, "http://app.invalid").searchParams;
+  const code = params.get("code");
+  const state = params.get("state");
+  if (!code || !state) {
+    throw new Error(`startNotionConnection: no code and state in ${authUrl}. Is the fake Notion on?`);
+  }
+  return { code, state, iss: params.get("iss") };
+}
+
+/** The second half. The raw response, for specs that assert a refusal. */
+export async function completeNotionConnection(
+  ctx: APIRequestContext,
+  accessToken: string,
+  answer: NotionAnswer,
+): Promise<APIResponse> {
+  return ctx.post(joinUrl("connections/notion/complete"), { headers: bearer(accessToken), data: answer });
+}
+
+/** Connects the fake Notion at the given level, without a browser. */
+export async function connectFakeNotion(
+  ctx: APIRequestContext,
+  accessToken: string,
+  level: "READ" | "ACT",
+): Promise<ConnectionsState> {
+  const answer = await startNotionConnection(ctx, accessToken, level);
+  return okJson(await completeNotionConnection(ctx, accessToken, answer), "connectFakeNotion");
+}
+
+/** The raw response. Any level is accepted on a connected account, without a second trip. */
+export async function setNotionLevel(
+  ctx: APIRequestContext,
+  accessToken: string,
+  level: ConnectionLevel,
+): Promise<APIResponse> {
+  return ctx.put(joinUrl("connections/notion/level"), { headers: bearer(accessToken), data: { level } });
+}
+
+/**
+ * Queues one change in Notion for the caller: "Create the page Notes <tag>", which runs the
+ * stand-in's `notion-create-pages` with that title. The raw response, because the route
+ * refuses an account whose Notion is not at "read and act".
+ */
+export async function queueNotionSampleApproval(
+  ctx: APIRequestContext,
+  accessToken: string,
+  tag: string,
+): Promise<APIResponse> {
+  return ctx.post(joinUrl("e2e/assistant/notion-sample-approval"), { headers: bearer(accessToken), data: { tag } });
+}
+
+export interface NotionChange {
+  tool: string;
+  arguments: Record<string, unknown>;
+}
+
+/** Every change the fake Notion took since the backend started, whoever asked. */
+export async function fetchNotionChanges(ctx: APIRequestContext, accessToken: string): Promise<NotionChange[]> {
+  return okJson(
+    await ctx.get(joinUrl("e2e/assistant/notion-changes"), { headers: bearer(accessToken) }),
+    "fetchNotionChanges",
   );
 }
