@@ -2848,3 +2848,63 @@ export async function fetchNotionChanges(ctx: APIRequestContext, accessToken: st
     "fetchNotionChanges",
   );
 }
+
+// --- Phone notifications for the assistant -------------------------------------------------
+
+/** What the stand-in sender kept of one notification. */
+export interface PushedMessage {
+  title: string;
+  body: string;
+  data: Record<string, string>;
+  channel: string;
+}
+
+/** Whether the server can send notifications. The e2e stack answers yes: it runs a stand-in. */
+export async function fetchPushStatus(ctx: APIRequestContext, accessToken: string): Promise<{ available: boolean }> {
+  return okJson(await ctx.get(joinUrl("notification/push"), { headers: bearer(accessToken) }), "fetchPushStatus");
+}
+
+/** A phone handing over its token. The raw response, for specs that assert a refusal. */
+export async function registerPushDevice(
+  ctx: APIRequestContext,
+  accessToken: string,
+  token: string,
+  platform: "ANDROID" | "IOS" = "ANDROID",
+): Promise<APIResponse> {
+  return ctx.put(joinUrl("notification/push/device"), { headers: bearer(accessToken), data: { token, platform } });
+}
+
+/** A phone switching its notifications off, or signing out. */
+export async function forgetPushDevice(ctx: APIRequestContext, accessToken: string, token: string): Promise<APIResponse> {
+  return ctx.post(joinUrl("notification/push/device/forget"), { headers: bearer(accessToken), data: { token } });
+}
+
+/**
+ * Runs the reminder for every account, as the timer does in prod. The e2e stack keeps the timer
+ * off and both of its waits at zero, so a proposal is old enough the moment it is queued.
+ */
+export async function runPushReminder(ctx: APIRequestContext, accessToken: string): Promise<{ told: number }> {
+  return okJson(await ctx.post(joinUrl("e2e/push/remind"), { headers: bearer(accessToken) }), "runPushReminder");
+}
+
+/** Everything the phone holding this token was sent since the backend started, oldest first. */
+export async function fetchPushOutbox(ctx: APIRequestContext, accessToken: string, token: string): Promise<PushedMessage[]> {
+  return okJson(
+    await ctx.get(joinUrl("e2e/push/outbox"), { headers: bearer(accessToken), params: { token } }),
+    "fetchPushOutbox",
+  );
+}
+
+/** The registration call with any body and, when `accessToken` is null, no session at all. */
+export async function putPushDeviceBody(
+  ctx: APIRequestContext,
+  accessToken: string | null,
+  body: Record<string, unknown>,
+): Promise<APIResponse> {
+  return ctx.put(joinUrl("notification/push/device"), { headers: accessToken ? bearer(accessToken) : {}, data: body });
+}
+
+/** The status route as somebody who is not signed in. */
+export async function fetchPushStatusUnsigned(ctx: APIRequestContext): Promise<APIResponse> {
+  return ctx.get(joinUrl("notification/push"));
+}
