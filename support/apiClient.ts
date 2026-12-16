@@ -1678,6 +1678,49 @@ export async function fetchDueCards(
   return okJson(await ctx.get(joinUrl("notebook/cards/due"), { headers: bearer(accessToken) }), "fetchDueCards");
 }
 
+/**
+ * `GET /notebook/cards/due` with its query as given: `topicId` for one topic's own cards,
+ * `scopePageId` for a page and what its boards show. Raw response, so a spec can assert on a refusal.
+ */
+export async function fetchDueCardsRaw(
+  ctx: APIRequestContext,
+  accessToken: string,
+  params: { topicId?: string; scopePageId?: string } = {},
+): Promise<APIResponse> {
+  return ctx.get(joinUrl("notebook/cards/due"), { headers: bearer(accessToken), params });
+}
+
+/** The ids of the cards a queue holds, in its order. */
+export async function dueCardIds(
+  ctx: APIRequestContext,
+  accessToken: string,
+  params: { topicId?: string; scopePageId?: string } = {},
+): Promise<string[]> {
+  const body = await okJson<{ cards: { id: string }[] }>(await fetchDueCardsRaw(ctx, accessToken, params), "dueCardIds");
+  return body.cards.map((card) => card.id);
+}
+
+export interface NotebookHomeRow {
+  topics: { id: string; cardsDue: number }[];
+  continueStudying: { pageId: string } | null;
+  review: { due: number; byTopic: { topicId: string; title: string; due: number }[]; streak: number };
+  archived: { id: string; title: string; cardsDue: number; archivedAt: string }[];
+}
+
+export async function fetchNotebookHome(ctx: APIRequestContext, accessToken: string): Promise<NotebookHomeRow> {
+  return okJson(await ctx.get(joinUrl("notebook/home"), { headers: bearer(accessToken) }), "fetchNotebookHome");
+}
+
+/** `PUT /notebook/topics/{id}/archive`: the state to be in, not a toggle. Raw response. */
+export async function setTopicArchived(
+  ctx: APIRequestContext,
+  accessToken: string,
+  topicId: string,
+  archived: boolean,
+): Promise<APIResponse> {
+  return ctx.put(joinUrl(`notebook/topics/${topicId}/archive`), { headers: bearer(accessToken), data: { archived } });
+}
+
 export async function addNotebookTextSource(
   ctx: APIRequestContext,
   accessToken: string,
